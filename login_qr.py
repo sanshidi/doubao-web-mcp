@@ -179,6 +179,7 @@ async def main():
     ap.add_argument("--name", default="", help="账号名，默认按时间戳命名")
     ap.add_argument("--timeout", type=int, default=300, help="等待扫码的超时秒数")
     ap.add_argument("--qr-out", default="/tmp/doubao_login_qr.png", help="二维码截图路径")
+    ap.add_argument("--channel", default="", help="用系统已装的浏览器内核，如 chrome（Playwright 自带 chromium 缺失时用）")
     ap.add_argument("--headed", action="store_true",
                     help="可见浏览器窗口：用户可自己点「抖音一键登录」等按钮，脚本只负责捕获登录态")
     ap.add_argument("--profile-dir", default="",
@@ -200,10 +201,12 @@ async def main():
                 user_agent=UA, locale="zh-CN", timezone_id="Asia/Shanghai",
                 viewport={"width": 1280, "height": 900},
                 device_scale_factor=2,  # 2 倍图，手机更好扫
+                **({"channel": args.channel} if args.channel else {}),
             )
             browser = ctx.browser
         else:
-            browser = await p.chromium.launch(headless=not args.headed)
+            browser = await p.chromium.launch(headless=not args.headed,
+                                             **({"channel": args.channel} if args.channel else {}))
             ctx = await browser.new_context(
                 user_agent=UA, locale="zh-CN", timezone_id="Asia/Shanghai",
                 viewport={"width": 1280, "height": 900},

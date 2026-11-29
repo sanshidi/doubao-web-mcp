@@ -32,8 +32,13 @@ if TYPE_CHECKING:
 RISK_ERROR_CODES = {710022002, 710022004}
 
 # ---- vendored constants (was: from .qr_login import ...) ----
-CHROME_VERSION = "148.0.0.0"
-CHROMIUM_BUILD = "148.0.7816.0"
+# 🔴 版本号必须与 pc_version 自洽（2026-11-29 复盘）：
+# 这里模拟的是豆包 PC 客户端 2.1.7，其内置内核就是 chromium 148。
+# 不要为了「看起来更新」把它抬到本机 Chrome 的 158——UA 与 pc_version 不匹配
+# 比版本旧更像伪造，容易触发网关风控。需要实验性覆盖时用环境变量，不要改代码：
+#   export DOUBAO_CHROME_VERSION=158.0.0.0
+CHROME_VERSION = os.environ.get("DOUBAO_CHROME_VERSION", "148.0.0.0")
+CHROMIUM_BUILD = os.environ.get("DOUBAO_CHROMIUM_BUILD", "148.0.7816.0")
 
 
 # ---- 官方创作模型清单（2026-10-19 抓包自 /alice/slot/action_bar_v3/get_item_conf） ----
@@ -1706,12 +1711,17 @@ class DoubaoChatClient:
     # （实测：image-model 键不被解析；视频的 video-model 同样可能被忽略）。
 
     def _new_endpoint_params(self) -> Dict[str, str]:
-        """新端点 /chat/completion 的安全参数（抓包自真实前端，aid=497858）。"""
+        """新端点 /chat/completion 的安全参数（抓包自真实前端，aid=497858）。
+
+        🔴 2026-11-29：device_id / web_id / fp 必须取实例值（每账号独立），
+        不能像旧版那样写死常量——写死会让所有账号在新端点上也共用同一指纹，
+        与「同 IP + 多账号」叠加成批量自动化画像，是 710022004 反复复发的根因之一。
+        """
         return {
             "aid": "497858", "real_aid": "497858",
-            "device_id": "7698374278500353570",
-            "tea_uuid": "7698374278500353570",
-            "web_id": "7698374278500353570",
+            "device_id": self.device_id,
+            "tea_uuid": self.device_id,
+            "web_id": self.web_id,
             "device_platform": "web",
             "doubao_device_platform": "web",
             "doubao_pc_version": "3.41.4",
@@ -1722,7 +1732,7 @@ class DoubaoChatClient:
             "client_platform": "pc_client", "runtime": "web",
             "runtime_version": "3.5.4", "samantha_web": "1",
             "use-olympus-account": "1",
-            "fp": "verify_mvfb2gzc_nST1AVAS_3Mpe_4uAR_8WAF_mxtjs",
+            "fp": self.fp,
             "web_tab_id": str(uuid.uuid4()),
         }
 

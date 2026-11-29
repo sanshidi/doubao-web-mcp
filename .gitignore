@@ -17,3 +17,8 @@ Downloads/
 
 # 系统
 .DS_Store
+
+# 本地备份（改动前留的 .bak 文件/目录，不入库）
+.bak.*/
+*.bak
+

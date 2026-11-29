@@ -23,6 +23,7 @@ doubao-web-mcp —— 豆包网页版能力接入 MCP（多账号 · 模型选�
 import asyncio
 import json
 import os
+import random
 import re
 import time
 from pathlib import Path
@@ -65,6 +66,9 @@ OUT_DIR.mkdir(parents=True, exist_ok=True)
 DEFAULT_DEVICE_ID = "714003710229497"
 DEFAULT_WEB_ID = "7604137868021548590"
 DEFAULT_FP = "verify_mlcfw5f7_TPq0YmFD_NrsC_4RuQ_BJPg_M5W7i58I7wV0"
+
+# 视频提交频控（2026-11-29）：短时间内连续提交是网关判「自动化」的强信号之一。
+_LAST_VIDEO_TS = 0.0
 
 
 # ---------------------------------------------------------------- 账号池
@@ -138,10 +142,23 @@ def _pick_account():
 
 
 def _new_client(acc: dict, cookies=None, timeout: float = 180) -> DoubaoChatClient:
+    """按账号构建客户端。
+
+    🔴 设备指纹必须**每账号独立**（2026-11-29）：
+    旧实现所有账号共用 DEFAULT_DEVICE_ID / DEFAULT_WEB_ID / DEFAULT_FP，
+    7 个账号同 IP + 同指纹 + 同 UA → 网关直接判「批量自动化」，反复触发 710022004。
+    现从 accounts.json 读账号自己的 device_id / web_id / fp（由 migrate_fp 生成，
+    fp 优先复用 cookie 里真实前端指纹 s_v_web_id），缺失时才回退到旧常量。
+    """
     cookies = cookies or acc.get("cookies", {})
+    acc_fp = acc.get("fp") or ""
+    if not acc_fp and isinstance(cookies, dict):
+        acc_fp = cookies.get("s_v_web_id") or ""
     return DoubaoChatClient(
         cookies=cookies, ms_token="",
-        device_id=DEFAULT_DEVICE_ID, web_id=DEFAULT_WEB_ID, fp=DEFAULT_FP,
+        device_id=acc.get("device_id") or DEFAULT_DEVICE_ID,
+        web_id=acc.get("web_id") or DEFAULT_WEB_ID,
+        fp=acc_fp or DEFAULT_FP,
         timeout_seconds=timeout,
     )
 
@@ -149,9 +166,13 @@ def _new_client(acc: dict, cookies=None, timeout: float = 180) -> DoubaoChatClie
 def _fail(exc) -> str:
     msg = str(exc)
     if "710022002" in msg or "710022004" in msg or "访问频繁" in msg:
-        return ("🚫 豆包风控中（710022002/710022004）。这是 IP 级限流："
-                "① 等 30 分钟冷却，期间别开豆包网页版 ② 换网络（手机热点最快）"
-                "③ 在浏览器里手动完成一次滑块验证。")
+        return ("🚫 豆包风控中（710022002/710022004）。这是 IP 级网关验证，不是账号失效：\n"
+                "   ① 换网络最快（手机热点），换完直接重试；\n"
+                "   ② 或由你本人过一次验证（我不代点，也不绕过）：\n"
+                "      ~/doubao-mcp/.venv/bin/python ~/doubao-mcp/manual_verify.py "
+                "--name <账号> --auto\n"
+                "      过完验证脚本会自动收尾写回，无需任何额外操作；\n"
+                "   ③ 期间别连续提交、别同时开着豆包网页版，会加重判定。")
     if "710012001" in msg or "登录已过期" in msg:
         return "⚪ 登录态过期，请更新账号 Cookie。"
     if isinstance(exc, DoubaoRateLimitError):
@@ -434,12 +455,19 @@ async def _download_video_clean(v, acc: dict, conv_id: str):
 async def doubao_video(
     prompt: str,
     image_path: str = "",
+    image_paths: str = "",
     ratio: str = "9:16",
     video_model: str = "seedance_v2.0_mini",
     duration: int = 10,
     wait: int = 600,
 ) -> str:
-    """文生视频 / 图生视频（Seedance）。传 image_path 即为图生视频。
+    """文生视频 / 图生视频 / 多图参考（Seedance）。
+
+    image_path: 单张参考图（首帧或角色形象参考）。
+    image_paths: **多张**参考图，逗号分隔，按顺序对应提示词里的 @图片1 @图片2 …
+      用于「锁定角色形象 + 单独指定某张图只作动作/姿态参考」这类生成，
+      官方上限 ≤9 张图、总素材 ≤12 个。
+      示例: image_paths="/path/角色.png,/path/动作帧.jpg"
 
     ratio: 9:16（竖屏）/ 16:9 / 1:1 / 21:9 / 3:4 / 4:3
     video_model（官方四档，详见 doubao_models）：
@@ -452,9 +480,9 @@ async def doubao_video(
           传 0 = 只提交任务，立即返回会话链接。
 
     输出默认**无「豆包 AI 生成」水印**：三级下载——
-      ① 纯 API `get_without_watermark?vid=`（最快）
-      ② 无头浏览器点右侧面板下载（稳，100% 干净）
-      ③ 带印原链接兜底。
+    ① 纯 API `get_without_watermark?vid=`（最快）
+    ② 无头浏览器点右侧面板下载（稳，100% 干净）
+    ③ 带印原链接兜底。
     返回文本里的「下载通道：」标明实际走了哪一级，看到「带水印(原链接)」＝前两级都失败。
 
     🔒 账号额度说明（2026-10-19 实测）：视频生成走新统一端点
@@ -465,24 +493,45 @@ async def doubao_video(
     （「当前免费体验套餐不可用于创作使用」）；有每日免费额度的账号
     （如账号池 ipone，Seedance 2.0 每日 10 次）可跑 Mini/Fast 两档。
     额度查询与账号切换见 doubao_accounts。
+
+    ⚠️ 实现说明（2026-10-29 实测）：一旦传入参考图/图，走 generate_video 的
+    **旧 samantha 通道**（content_type=2020），新协议（ability_type=17）只服务
+    纯文生——这不影响功能，旧通道的 attachments 原生支持多张 type=image。
+    🔴 本工具**不传参考视频**：豆包 MCP 侧上传白名单
+    （UPLOAD_SUPPORTED_EXTENSIONS）无 mp4/mov，attachments 也只 push type=image。
+    Seedance 2.0 官方支持 ≤3 个视频参考做「动作编排」，但要走这条得先抓包确认
+    豆包前端的上传接口与 attachments 视频字段名，别猜。
     """
     accounts, acc = _pick_account()
     if not acc:
         return "⚪ 未配置账号（见 doubao_accounts 说明）"
-    ref_key = ""
+    # 频控：提交间隔随机 6-12 秒，避免连续提交被判自动化
+    global _LAST_VIDEO_TS
+    _gap = 6 + random.uniform(0, 6)
+    _remain = _LAST_VIDEO_TS + _gap - time.time()
+    if _remain > 0:
+        await asyncio.sleep(min(_remain, 12))
+    _LAST_VIDEO_TS = time.time()
+    ref_keys: list[str] = []
     try:
         cookies = await get_fresh_cookies(acc)
         async with _new_client(acc, cookies=cookies, timeout=400) as c:
+            targets = [x for x in image_paths.split(",") if x.strip()]
             if image_path:
-                p = Path(image_path).expanduser()
+                targets.insert(0, image_path)
+            for tp in targets:
+                p = Path(tp.strip()).expanduser()
                 if not p.exists():
                     return f"❌ 图片不存在：{p}"
                 up = await c.upload_image(p.read_bytes(), p.name)
-                ref_key = up.get("uri", "")
+                k = up.get("uri", "")
+                if not k:
+                    return f"❌ 图片上传失败（uri 为空）：{p.name}"
+                ref_keys.append(k)
             result = await c.generate_video(
                 prompt,
                 ratio=ratio,
-                ref_image_key=ref_key,
+                ref_image_keys=ref_keys or None,
                 video_model=video_model,
                 video_duration=duration,
                 poll_timeout=max(0, wait),
@@ -539,11 +588,16 @@ async def doubao_video(
                 )
 
             # 风控拦截
-            if "710022004" in reply or "风控" in reply:
+            if "710022004" in reply or "710022002" in reply or "风控" in reply:
+                _LAST_VIDEO_TS = 0.0  # 被拦后重置频控计时
                 return (
-                    "🚫 请求被豆包风控拦截（710022004）。\n"
-                    f"   {reply[:200]}\n"
-                    "   建议：稍后重试，或更换网络环境后重试。"
+                    "🚫 请求被豆包网关拦截（710022004）—— IP 级人机验证，不是账号失效。\n"
+                    f"   豆包原文：{reply[:150]}\n"
+                    "   处理顺序：① 换网络（手机热点）后直接重试，最快；\n"
+                    "   ② 由你本人过一次验证（我不代点）：\n"
+                    f"      ~/doubao-mcp/.venv/bin/python ~/doubao-mcp/manual_verify.py "
+                    f"--name {acc.get('name', '<账号>')} --auto\n"
+                    "      过完验证脚本自动收尾，不需要额外操作。"
                 )
 
             # 确认步骤失败（新协议两步流程的第二步行没走通）
