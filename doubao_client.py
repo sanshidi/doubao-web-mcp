@@ -2166,17 +2166,20 @@ class DoubaoChatClient:
         走与 samantha 链路相同的 latest_messagelist 轮询取回。
         """
         # 视频的 ability_param 是扁平结构（抓包真值）
+        # 视频同样存在「ability_param.ratio 被服务端忽略」的问题（与生图同源），
+        # 必须把比例翻译成自然语言写进提示词才会真的出竖屏/横屏。
+        text_prompt = append_ratio_hint(prompt, ratio)
         inner = {
             "ratio": ratio or "auto",
             "model": video_model,
             "duration": video_duration,
             "input_box_content": {
-                "user_input_content": prompt,
+                "user_input_content": text_prompt,
                 "reply_message_format": "生成视频：%s",
             },
         }
         payload = self._build_ability_payload(
-            prompt, 17, inner, "生成视频：%s",
+            text_prompt, 17, inner, "生成视频：%s",
             text_suffix=f"，{video_duration}s",
         )
         raw = await self._post_ability(payload, timeout)

@@ -440,7 +440,10 @@ async def _download_video_clean(v, acc: dict, conv_id: str):
                 os.remove(out)
             await download_video_panel(vid, cookies, conv_id, out)
             if os.path.exists(out) and os.path.getsize(out) > 0:
-                return out, "无水印(无头面板)"
+                # 面板下载**不保证**无水印：是否有印取决于账号是否开启了
+                # 「生成内容不显示水印」，未开通的账号面板给的仍是带印片。
+                # 这里如实标注，不冒充无水印（2026-11-30 实测踩坑）。
+                return out, "面板下载(未校验水印，需肉眼确认)"
         except Exception as e:
             print(f"[clean-dl] 无头面板失败，转带印原链接：{e}")
 
