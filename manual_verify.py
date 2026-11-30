@@ -185,12 +185,33 @@ async def main():
         )
         # 新 profile：先把账号池的静态 cookie 注入进去，避免加载成未登录页
         if need_inject:
-            cookie_objs = [
-                {"name": k, "value": str(v), "domain": ".doubao.com", "path": "/"}
-                for k, v in old_cookies.items()
-            ]
-            await ctx.add_cookies(cookie_objs)
-            print(f"→ 已向新 profile 注入 {len(cookie_objs)} 个静态 cookie")
+            # 逐条注入：__Secure- / __Host- 前缀的 cookie 被 Chrome 强制要求
+            # Secure 属性，整批添加会因为一条不合规而全部失败。
+            ok = skip = 0
+            for k, v in old_cookies.items():
+                if not v:
+                    continue
+                base = {"name": k, "value": str(v)}
+                if k.startswith("__Host-"):
+                    attempts = [{**base, "url": "https://www.doubao.com/", "secure": True}]
+                elif k.startswith("__Secure-"):
+                    attempts = [{**base, "domain": ".doubao.com", "path": "/", "secure": True}]
+                else:
+                    attempts = [
+                        {**base, "domain": ".doubao.com", "path": "/"},
+                        {**base, "url": "https://www.doubao.com/"},
+                    ]
+                for ck in attempts:
+                    try:
+                        await ctx.add_cookies([ck])
+                        ok += 1
+                        break
+                    except Exception:
+                        continue
+                else:
+                    skip += 1
+                    print(f"   ! cookie 注入失败（已跳过）：{k}")
+            print(f"→ 已向新 profile 注入 {ok} 个静态 cookie，跳过 {skip} 个")
 
         page = ctx.pages[0] if ctx.pages else await ctx.new_page()
         try:

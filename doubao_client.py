@@ -231,9 +231,30 @@ class _XSigner:
         ctx = await self._browser.new_context(
             user_agent=("Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) "
                         "AppleWebKit/537.36 (KHTML, like Gecko) Chrome/155.0.0.0 Safari/537.36"))
-        pw_cookies = [{"name": k, "value": v, "domain": ".doubao.com", "path": "/"}
-                      for k, v in cookies.items() if v]
-        await ctx.add_cookies(pw_cookies)
+        # 逐条添加：__Secure- / __Host- 前缀的 cookie 被 Chrome 强制要求
+        # Secure 属性，整批添加会因为一条不合规而全部失败。
+        for k, v in cookies.items():
+            if not v:
+                continue
+            base = {"name": k, "value": v}
+            if k.startswith("__Host-"):
+                # __Host- 要求：Secure、path=/、且不能带 domain
+                attempts = [{**base, "url": "https://www.doubao.com/", "secure": True}]
+            elif k.startswith("__Secure-"):
+                attempts = [{**base, "domain": ".doubao.com", "path": "/", "secure": True}]
+            else:
+                attempts = [
+                    {**base, "domain": ".doubao.com", "path": "/"},
+                    {**base, "url": "https://www.doubao.com/"},
+                ]
+            for ck in attempts:
+                try:
+                    await ctx.add_cookies([ck])
+                    break
+                except Exception:
+                    continue
+            else:
+                log.warning("cookie 写入失败（已跳过）: %s", k)
         self._page = await ctx.new_page()
         await self._page.goto("https://www.doubao.com/chat/",
                               wait_until="domcontentloaded", timeout=30000)
