@@ -27,6 +27,9 @@ from pathlib import Path
 
 from playwright.async_api import async_playwright
 
+# 统一的反检测启动参数与 stealth 脚本（唯一真源，见 browser_launch.py）
+from browser_launch import BASE_ARGS, STEALTH_JS, IGNORED_DEFAULT_ARGS
+
 sys.path.insert(0, str(Path(__file__).parent))
 from login import KEEP, UA, save_account  # 复用凭证落盘逻辑（600 权限、同名覆盖）
 
@@ -197,21 +200,28 @@ async def main():
             ctx = await p.chromium.launch_persistent_context(
                 os.path.expanduser(args.profile_dir),
                 headless=not args.headed,
-                args=["--no-sandbox", "--disable-dev-shm-usage"],
-                user_agent=UA, locale="zh-CN", timezone_id="Asia/Shanghai",
-                viewport={"width": 1280, "height": 900},
+                # 🔴 统一反检测参数：不含 --no-sandbox（会产生可见警告条），
+                # 不再硬编码 UA / viewport（两者都会暴露自动化，见 browser_launch.py）
+                args=list(BASE_ARGS),
+                locale="zh-CN", timezone_id="Asia/Shanghai",
+                no_viewport=True,
                 device_scale_factor=2,  # 2 倍图，手机更好扫
+                ignore_default_args=IGNORED_DEFAULT_ARGS,
                 **({"channel": args.channel} if args.channel else {}),
             )
+            await ctx.add_init_script(STEALTH_JS)
             browser = ctx.browser
         else:
             browser = await p.chromium.launch(headless=not args.headed,
+                                             args=list(BASE_ARGS),
+                                             ignore_default_args=IGNORED_DEFAULT_ARGS,
                                              **({"channel": args.channel} if args.channel else {}))
             ctx = await browser.new_context(
-                user_agent=UA, locale="zh-CN", timezone_id="Asia/Shanghai",
-                viewport={"width": 1280, "height": 900},
+                locale="zh-CN", timezone_id="Asia/Shanghai",
+                no_viewport=True,
                 device_scale_factor=2,  # 2 倍图，手机更好扫
             )
+            await ctx.add_init_script(STEALTH_JS)
         page = await ctx.new_page()
 
         print(f"→ 打开豆包登录页：{LOGIN_URL}")

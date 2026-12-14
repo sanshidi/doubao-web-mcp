@@ -83,6 +83,8 @@ async def _extract_from_profile(pd: str):
     """从持久化 profile 起无头 Chromium，提取并校验 cookie。失败返回 None。"""
     try:
         from playwright.async_api import async_playwright
+        # 统一的反检测启动参数与 stealth 脚本（唯一真源，见 browser_launch.py）
+        from browser_launch import BASE_ARGS, STEALTH_JS, IGNORED_DEFAULT_ARGS
     except Exception as e:  # noqa: BLE001
         print(f"[profile] 无法导入 playwright，跳过 profile：{e}")
         return None
@@ -92,8 +94,13 @@ async def _extract_from_profile(pd: str):
             async with async_playwright() as p:
                 ctx = await p.chromium.launch_persistent_context(
                     pd, headless=True,
-                    args=["--no-sandbox", "--disable-dev-shm-usage"],
+                    # 🔴 统一反检测参数（见 browser_launch.py）：
+                    # 去掉 --no-sandbox（可见警告条）、不改 UA/viewport（风控指纹）
+                    args=list(BASE_ARGS),
+                    no_viewport=True,
+                    ignore_default_args=IGNORED_DEFAULT_ARGS,
                 )
+                await ctx.add_init_script(STEALTH_JS)
                 page = await ctx.new_page()
                 try:
                     await page.goto(

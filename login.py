@@ -26,6 +26,9 @@ from pathlib import Path
 
 from playwright.async_api import async_playwright
 
+# 统一的反检测启动参数与 stealth 脚本（唯一真源，见 browser_launch.py）
+from browser_launch import BASE_ARGS, STEALTH_JS, IGNORED_DEFAULT_ARGS
+
 POOL = Path(os.environ.get("DOUBAO_ACCOUNTS_FILE", "~/.doubao-mcp/accounts.json")).expanduser()
 LOGIN_URL = "https://www.doubao.com/chat/"
 
@@ -133,12 +136,20 @@ async def main():
     name = args.name or f"账号-{time.strftime('%m%d-%H%M')}"
 
     async with async_playwright() as p:
-        browser = await p.chromium.launch(headless=not args.headed)
+        browser = await p.chromium.launch(
+            headless=not args.headed,
+            args=list(BASE_ARGS),
+            ignore_default_args=IGNORED_DEFAULT_ARGS,
+            **({"channel": "chrome"} if args.headed else {}),
+        )
         ctx = await browser.new_context(
-            user_agent=UA, locale="zh-CN", timezone_id="Asia/Shanghai",
-            viewport={"width": 1280, "height": 900},
+            locale="zh-CN", timezone_id="Asia/Shanghai",
+            # 🔴 不传 viewport= / user_agent=：前者会覆盖 screen·innerHeight·dpr，
+            # 后者与真实浏览器版本自相矛盾，都是风控指纹。截图仍要 2 倍图。
+            no_viewport=True,
             device_scale_factor=2,      # 2 倍图，截图里的二维码手机更好扫
         )
+        await ctx.add_init_script(STEALTH_JS)
         page = await ctx.new_page()
 
         print(f"→ 打开豆包登录页：{LOGIN_URL}")

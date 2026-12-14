@@ -21,6 +21,9 @@ import sys
 
 from playwright.async_api import async_playwright
 
+# 统一的反检测启动参数与 stealth 脚本（唯一真源，见 browser_launch.py）
+from browser_launch import BASE_ARGS, STEALTH_JS, IGNORED_DEFAULT_ARGS
+
 POOL = os.path.expanduser("~/.doubao-mcp/accounts.json")
 DL_DIR = "/tmp/doubao_dl"
 UA = ("Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 "
@@ -163,9 +166,13 @@ async def download_video_panel(vid, cookies, conversation_id, out_path,
     async with async_playwright() as p:
         browser = await p.chromium.launch(
             headless=True, channel="chrome",
-            args=["--no-sandbox", "--disable-dev-shm-usage"])
+            # 🔴 统一反检测参数：不含 --no-sandbox（会产生可见警告条），
+            # 且不覆盖 UA / viewport（两者都是风控指纹，见 browser_launch.py）
+            args=list(BASE_ARGS),
+            ignore_default_args=IGNORED_DEFAULT_ARGS)
         ctx = await browser.new_context(
-            viewport={"width": 1280, "height": 900}, user_agent=UA)
+            locale="zh-CN", timezone_id="Asia/Shanghai", no_viewport=True)
+        await ctx.add_init_script(STEALTH_JS)
         try:
             await ctx.add_cookies(pw_cookies)
         except Exception as ex:

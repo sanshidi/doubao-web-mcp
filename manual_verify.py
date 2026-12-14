@@ -60,13 +60,26 @@ def find_account(pool, name):
 
 
 def open_context_kwargs(pd, headless):
+    """统一走 browser_launch.BASE_ARGS / STEALTH_JS。
+
+    🔴 2026-12-14：这里原本是 args=["--no-sandbox", ...] + 硬编码 UA + viewport=。
+    三处都会让风控验证码「图片看得见、点不中」：
+      · --no-sandbox → 页面顶部挂可见警告条，等于自报自动化
+      · 硬编码 UA（Chrome/157）与真实浏览器（159）自相矛盾
+      · viewport= → 触发 Emulation.setDeviceMetricsOverride，制造假 screen/dpr
+    现在统一由 browser_launch 提供，改一处全局生效。
+    """
+    from browser_launch import BASE_ARGS, IGNORED_DEFAULT_ARGS
+
     return dict(
         user_data_dir=pd,
         headless=headless,
         channel="chrome",
-        args=["--no-sandbox", "--disable-dev-shm-usage"],
-        user_agent=UA, locale="zh-CN", timezone_id="Asia/Shanghai",
-        viewport={"width": 1280, "height": 900},
+        args=list(BASE_ARGS),
+        locale="zh-CN",
+        timezone_id="Asia/Shanghai",
+        no_viewport=True,          # 不覆盖 screen / innerHeight / dpr
+        ignore_default_args=IGNORED_DEFAULT_ARGS,
     )
 
 
@@ -183,6 +196,11 @@ async def main():
         ctx = await p.chromium.launch_persistent_context(
             **open_context_kwargs(pd, headless=args.headless)
         )
+        # 🔴 2026-12-14：open_context_kwargs 只给参数，不会注入 STEALTH_JS。
+        # 之前这里漏了这一行，导致 navigator.webdriver 仍是 False（真机是 undefined），
+        # 验证码组件的反自动化检测照旧能认出来。必须在 goto 之前注入。
+        from browser_launch import STEALTH_JS
+        await ctx.add_init_script(STEALTH_JS)
         # 新 profile：先把账号池的静态 cookie 注入进去，避免加载成未登录页
         if need_inject:
             # 逐条注入：__Secure- / __Host- 前缀的 cookie 被 Chrome 强制要求
@@ -220,22 +238,57 @@ async def main():
         except Exception as e:
             print("打开页面异常（可继续在窗口里手动处理）:", str(e)[:200])
 
+        # 🔴 2026-12-14：开窗后先自检指纹。指纹自相矛盾时验证码「看得见点不中」，
+        # 让用户白白去点一轮。宁可在这里拦住，也别浪费他的时间。
+        try:
+            from browser_launch import sanity_check
+            sc = await sanity_check(page)
+            bad = [c for c in sc["checks"] if not c["pass"]]
+            if bad:
+                print("\n⚠️  指纹自检未通过，验证码大概率无法交互：")
+                for c in bad:
+                    print(f"    FAIL  {c['name']}  {str(c['detail'])[:90]}")
+                print("    → 别急着点验证码，先把 browser_launch 的参数修好。\n")
+            else:
+                m = sc["metrics"]
+                print(f"→ 指纹自检 5 项全通过（dpr={m['dpr']} screen={m['screen']} "
+                      f"inner={m['inner']} outer={m['outer']}）")
+                if args.headless:
+                    # 无头模式的 screen/dpr 必然是假的（固定 800x600、dpr=1），
+                    # 只有 webdriver 一项可信。真要验指纹必须开有窗口。
+                    print("   （注意：无头模式下 screen/dpr 本就是假值，此结果不代表真实开窗效果）")
+        except Exception as e:
+            print("（指纹自检跳过：%s）" % str(e)[:80])
+
         start = time.time()
         done = False
         old_names = set(old_cookies)
+        # 🔴 2026-12-14 修：旧判定「出现新 verify_* cookie 就算通过」是错的。
+        # 页面一加载就会写 verify_*，导致开窗 23 秒就误判收尾，
+        # 把用户处理验证的机会直接吃掉（当天踩了两次）。
+        # 新判定必须同时满足「曾真的出现过验证码」+「现在验证码消失」。
+        saw_captcha = False
         while time.time() - start < args.timeout:
             if os.path.exists(DONE_FLAG):
                 done = True
                 break
             if args.auto:
-                # 轮询浏览器实时 cookie：出现账号池里没有的 verify_* 就是验证通过了
                 try:
-                    live = {c["name"] for c in await ctx.cookies()}
+                    cap_up = await page.evaluate(
+                        "() => !!document.querySelector('#captcha_container')"
+                    )
                 except Exception:
-                    live = set()
-                fresh = {n for n in live - old_names if str(n).startswith("verify_")}
-                if fresh:
-                    print(f"✓ 检测到新验证凭证 {sorted(fresh)}，自动收尾。")
+                    cap_up = False  # 页面被关/导航中
+
+                if cap_up:
+                    saw_captcha = True
+                    await asyncio.sleep(3)
+                    continue
+
+                if saw_captcha:
+                    # 验证码曾出现、现在没了 → 用户真的过了
+                    print("✓ 验证码已消失（你已完成验证），自动收尾。")
+                    await asyncio.sleep(2)  # 等 cookie 落盘
                     done = True
                     break
                 await asyncio.sleep(3)
